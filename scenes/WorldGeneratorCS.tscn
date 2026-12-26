@@ -7,9 +7,6 @@
 [ext_resource type="PackedScene" uid="uid://d2jihfohphuue" path="res://demo/components/UI.tscn" id="5_rxshj"]
 [ext_resource type="Script" uid="uid://brh8x1wnycrl5" path="res://demo/src/RuntimeNavigationBaker.gd" id="6_60blr"]
 [ext_resource type="Script" uid="uid://des50dgjni8ga" path="res://addons/terrain_3d/csharp/Terrain3D.cs" id="7_d8eau"]
-[ext_resource type="Script" uid="uid://cq4wvyd0gl2do" path="res://addons/terrain_3d/csharp/Terrain3DMaterial.cs" id="7_rhmaj"]
-[ext_resource type="Script" uid="uid://myg4xtgeyn1n" path="res://addons/terrain_3d/csharp/Terrain3DAssets.cs" id="8_rxshj"]
-[ext_resource type="Material" uid="uid://cgk4glwmc4vk2" path="res://addons/terrain_3d/extras/shaders/M_ocean.tres" id="9_rxshj"]
 
 [sub_resource type="NavigationMesh" id="NavigationMesh_6cvvw"]
 geometry_parsed_geometry_type = 1
@@ -28,10 +25,20 @@ _shader_parameters = {
 &"mipmap_bias": null,
 &"mipmaps": null,
 &"private": null,
-&"region_blend": null
+&"region_blend": null,
+&"slope_angle_high": null,
+&"slope_angle_low": null,
+&"slope_color_high": null,
+&"slope_color_mid": null,
+&"slope_colorizer": null,
+&"slope_softness": null
 }
+show_region_grid = true
+show_instancer_grid = true
+show_vertex_grid = true
+show_slope = true
+show_navigation = true
 show_checkered = true
-script = ExtResource("7_rhmaj")
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wps8k"]
 transparency = 4
@@ -55,14 +62,12 @@ lod0_range = 128.0
 
 [sub_resource type="Terrain3DAssets" id="Terrain3DAssets_rxshj"]
 mesh_list = Array[Terrain3DMeshAsset]([SubResource("Terrain3DMeshAsset_rhmaj")])
-script = ExtResource("8_rxshj")
 
 [node name="Node" type="Node" unique_id=1081496607]
 script = ExtResource("1_608oh")
-RegionGridSize = 16
-LoadDistance = 8
-UnloadDistance = 8
-CachedHeightMapLimit = 1024
+LoadDistance = 4
+UnloadDistance = 4
+CachedHeightMapLimit = 4096
 NoiseAmplitudeMeters = 300.0
 LogGenerationTimings = true
 
@@ -70,7 +75,7 @@ LogGenerationTimings = true
 
 [node name="Player" parent="." unique_id=1329487143 instance=ExtResource("3_wps8k")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 50, 0)
-MOVE_SPEED = 1000.0
+MOVE_SPEED = 10.0
 JUMP_SPEED = 4.0
 
 [node name="Enemy" parent="." unique_id=938987754 node_paths=PackedStringArray("target") instance=ExtResource("4_rhmaj")]
@@ -85,15 +90,19 @@ enabled = false
 template = SubResource("NavigationMesh_6cvvw")
 player = NodePath("../Player")
 
-[node name="Terrain3D" type="Terrain3D" parent="." unique_id=833061056]
+[node name="Terrain3D" type="Terrain3D" parent="." unique_id=541315956]
 data_directory = "res://terrain_data"
 material = SubResource("Terrain3DMaterial_d8eau")
 assets = SubResource("Terrain3DAssets_rxshj")
-keep_uncompressed_color = false
+show_grid = true
 vertex_spacing = 8.0
 displacement_sharpness = 0.5
-ocean_material = ExtResource("9_rxshj")
 free_editor_textures = false
+show_region_grid = true
+show_instancer_grid = true
+show_vertex_grid = true
+show_slope = true
+show_navigation = true
 show_checkered = true
 top_level = true
 script = ExtResource("7_d8eau")
