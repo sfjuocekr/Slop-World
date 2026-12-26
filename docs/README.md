@@ -14,7 +14,7 @@ Terrain3D region boundaries lie on multiples of the region size, so region `(0, 
 
 ## Noise and resolution
 
-Heightmaps use deterministic custom value noise sampled in absolute world X/Z coordinates. `WorldSeed`, `HeightNoiseFrequency`, and `NoiseAmplitudeMeters` control newly generated heights. The frequency is measured in noise lattice steps per metre; lower values make broader terrain features. The generator samples at 8-metre intervals to fill Terrain3D's 256 × 256 height map.
+Heightmaps use deterministic FastNoiseLite noise sampled in absolute world X/Z coordinates. `WorldSeed`, `HeightNoiseFrequency`, and `NoiseAmplitudeMeters` control newly generated heights. Frequency is the noise input scale per metre; lower values make broader terrain features. The generator samples at 8-metre intervals to fill Terrain3D's 256 × 256 height map. Each worker job uses its own configured FastNoiseLite instance.
 
 `SurfaceNoiseFrequency` controls a separate FastNoiseLite resource used to make the procedural albedo and normal material textures. Their `textureSize` value of 512 is the resolution of those repeating surface textures. It does not set the Terrain3D heightmap resolution or affect the height noise.
 
@@ -22,7 +22,7 @@ The Generate Regions inspector button clears the active regions and regenerates 
 
 ## Existing prototype reference
 
-`source/WorldGenerator.cs` owns region generation, caching, streaming, rebasing, terrain material setup, and navigation notifications. Height generation runs on worker tasks using plain C# noise code; Terrain3D resources and `UpdateMaps` calls stay on the main thread. Full map updates are split into Height, Control, and Color passes across frames.
+`source/WorldGenerator.cs` owns region generation, caching, streaming, rebasing, terrain material setup, and navigation notifications. Height generation runs on worker tasks using independent FastNoiseLite instances; Terrain3D region resources and `UpdateMaps` calls stay on the main thread. Full map updates are split into Height, Control, and Color passes across frames.
 
 Keep generation responsibilities simple: choose region coordinates, sample heights, import region data, and make the result visible. Avoid coupling the first prototype to the older reference project's soil, hydrology, voxel, or simulation systems.
 

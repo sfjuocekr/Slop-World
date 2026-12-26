@@ -536,7 +536,8 @@ public partial class WorldGenerator : Node
 				if (!generatedHeightMaps.TryGetValue(centerCacheKey, out var centerHeightData))
 				{
 					long generationStarted = Stopwatch.GetTimestamp();
-					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude, frequency));
+					var noise = CreateHeightNoise(seed);
+					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, amplitude, frequency, noise));
 					// GD.Print($"Generated heightmap for world region ({worldX}, {worldZ}) in {Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds:0.0} ms.");
 					CacheHeightMap(centerCacheKey, centerHeightData);
 				}
@@ -616,10 +617,11 @@ public partial class WorldGenerator : Node
 					return Task.FromResult((location, heights: cachedHeights, cacheKey, generationMs: 0.0));
 				}
 
+				var noise = CreateHeightNoise(seed);
 				return Task.Run(() =>
 				{
 					long generationStarted = Stopwatch.GetTimestamp();
-					var heights = GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude, frequency);
+					var heights = GenerateHeightMapData(worldX, worldZ, resolution, amplitude, frequency, noise);
 					return (location, heights, cacheKey, generationMs: Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds);
 				});
 			}).ToArray();
@@ -844,7 +846,14 @@ public partial class WorldGenerator : Node
 	// REGION GENERATION
 	// ---------------------------------------------------------
 
-	private static byte[] GenerateHeightMapData(long regionX, long regionZ, int resolution, int seed, float amplitude, float frequency)
+	private static FastNoiseLite CreateHeightNoise(int seed) => new()
+	{
+		Seed = seed,
+		// Inputs are scaled in double precision before being narrowed to float.
+		Frequency = 1.0f
+	};
+
+	private static byte[] GenerateHeightMapData(long regionX, long regionZ, int resolution, float amplitude, float frequency, FastNoiseLite noise)
 	{
 		var pixels = new byte[resolution * resolution * sizeof(float)];
 
@@ -856,12 +865,9 @@ public partial class WorldGenerator : Node
 		{
 			for (int z = 0; z < resolution; z++)
 			{
-				float height = SampleNoise(
-					offsetX + x * sampleSpacing,
-					offsetZ + z * sampleSpacing,
-					seed,
-					frequency
-				);
+				double worldX = offsetX + x * sampleSpacing;
+				double worldZ = offsetZ + z * sampleSpacing;
+				float height = noise.GetNoise2D((float)(worldX * frequency), (float)(worldZ * frequency));
 
 				height *= amplitude;
 				int index = (z * resolution + x) * sizeof(float);
@@ -870,35 +876,6 @@ public partial class WorldGenerator : Node
 		}
 
 		return pixels;
-	}
-
-	// Pure C# noise keeps worker tasks away from Godot Resource APIs.
-	private static float SampleNoise(double worldX, double worldZ, int seed, float frequency)
-	{
-		double sampleX = worldX * frequency;
-		double sampleZ = worldZ * frequency;
-		long x0 = (long)Math.Floor(sampleX);
-		long z0 = (long)Math.Floor(sampleZ);
-		float tx = Smooth((float)(sampleX - x0));
-		float tz = Smooth((float)(sampleZ - z0));
-		float a = HashNoise(x0, z0, seed);
-		float b = HashNoise(x0 + 1, z0, seed);
-		float c = HashNoise(x0, z0 + 1, seed);
-		float d = HashNoise(x0 + 1, z0 + 1, seed);
-		float top = a + (b - a) * tx;
-		float bottom = c + (d - c) * tx;
-		return top + (bottom - top) * tz;
-	}
-
-	private static float Smooth(float value) => value * value * (3f - 2f * value);
-
-	private static float HashNoise(long x, long z, int seed)
-	{
-		uint hash = unchecked((uint)x * 0x8da6b343u ^ (uint)z * 0xd8163841u ^ (uint)seed * 0xcb1ab31fu);
-		hash ^= hash >> 13;
-		hash *= 0x85ebca6bu;
-		hash ^= hash >> 16;
-		return (hash / (float)uint.MaxValue) * 2f - 1f;
 	}
 
 	// ---------------------------------------------------------
