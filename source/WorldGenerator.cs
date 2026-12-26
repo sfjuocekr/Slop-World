@@ -39,7 +39,7 @@ public partial class WorldGenerator : Node
 	public int UnloadDistance { get; set; } = 7;
 	[Export(PropertyHint.Range, "1,16,1")]
 	public int GenerationWorkers { get; set; } = 8;
-	[Export(PropertyHint.Range, "0,2048,1")]
+	[Export(PropertyHint.Range, "0,8192,1")]
 	public int CachedHeightMapLimit { get; set; } = 512;
 	[ExportToolButton("Generate Regions")]
 	public Callable GenerateButton => Callable.From(GenerateRegionsInEditor);
@@ -212,6 +212,12 @@ public partial class WorldGenerator : Node
 		try
 		{
 			var data = terrain.Data;
+			var existingLocations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
+			foreach (var location in existingLocations)
+				data.RemoveRegionl(location, false);
+			if (existingLocations.Length > 0)
+				data.UpdateMaps();
+
 			var locations = GetGridLocations(Vector2I.Zero, Mathf.Clamp(RegionGridSize, 1, 32));
 			await GenerateLocationsAsync(data, locations, overwrite: true, editorOnly: true);
 			if (!Engine.IsEditorHint() || !IsInsideTree())
