@@ -24,6 +24,7 @@ public partial class WorldGenerator : Node
 	public long WorldOriginRegionZ { get; private set; }
 	public bool IsGeneratingRegions => regionGenerationRunning;
 	private readonly Dictionary<(long X, long Z), Terrain3DRegion> startingRegions = new();
+	private readonly Dictionary<(long X, long Z), Terrain3DRegion> regionCache = new();
 	private readonly Dictionary<HeightMapCacheKey, byte[]> generatedHeightMaps = new();
 	private readonly Queue<(HeightMapCacheKey Key, byte[] Heights)> generatedHeightMapOrder = new();
 	private readonly record struct HeightMapCacheKey(long X, long Z, int Seed, int AmplitudeBits);
@@ -307,6 +308,10 @@ public partial class WorldGenerator : Node
 		foreach (var location in locations)
 		{
 			var destination = location - shift;
+			var worldLocation = (WorldOriginRegionX + location.X, WorldOriginRegionZ + location.Y);
+			var region = data.GetRegion(location);
+			if (region != null)
+				CacheRegion(worldLocation, region);
 			if (activeWindow.Contains(destination))
 			{
 				// remove_region marks its resource deleted and keeps it in a dictionary.
@@ -366,6 +371,18 @@ public partial class WorldGenerator : Node
 		if (data.HasRegion(local))
 			return false;
 		var world = (WorldOriginRegionX + local.X, WorldOriginRegionZ + local.Y);
+		if (regionCache.TryGetValue(world, out var cached))
+		{
+			if (LogGenerationTimings)
+				GD.Print($"Reused cached Terrain3DRegion for world region ({world.Item1}, {world.Item2}).");
+			var cachedCopy = Terrain3DRegion.Bind(cached.Duplicate(false));
+			cachedCopy.Location = local;
+			cachedCopy.Deleted = false;
+			var cachedError = data.AddRegion(cachedCopy, false);
+			if (cachedError != Error.Ok)
+				throw new InvalidOperationException($"Could not restore cached region {world}: {cachedError}");
+			return true;
+		}
 		if (!startingRegions.TryGetValue(world, out var saved))
 			return false;
 		var copy = Terrain3DRegion.Bind(saved.Duplicate(false));
@@ -392,6 +409,10 @@ public partial class WorldGenerator : Node
 			{
 				if (retainedLocations.Contains(location))
 					continue;
+				var world = (WorldOriginRegionX + location.X, WorldOriginRegionZ + location.Y);
+				var region = data.GetRegion(location);
+				if (region != null)
+					CacheRegion(world, region);
 				data.RemoveRegionl(location, false);
 				removed = true;
 			}
@@ -593,6 +614,13 @@ public partial class WorldGenerator : Node
 
 	private static HeightMapCacheKey MakeHeightMapCacheKey(long worldX, long worldZ, int seed, float amplitude) =>
 		new(worldX, worldZ, seed, BitConverter.SingleToInt32Bits(amplitude));
+
+	private void CacheRegion((long X, long Z) world, Terrain3DRegion region)
+	{
+		var snapshot = Terrain3DRegion.Bind(region.Duplicate(false));
+		snapshot.Deleted = false;
+		regionCache[world] = snapshot;
+	}
 
 	private void CacheHeightMap(HeightMapCacheKey key, byte[] heights)
 	{
