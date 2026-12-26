@@ -17,4 +17,10 @@ dotnet build flat_earth_simulator.csproj --no-restore
 godot-mono --headless --path . --script res://tests/terrain_streaming.gd
 ```
 
-Add `-- --wide` to exercise a full 32×32 window moving by one region. The check uses the saved starting terrain and changes only runtime memory. It crosses positive, negative, and diagonal boundaries; compares retained and restored maps; checks actor offsets, collision rays, and repeatable regeneration; and checks that all active local regions remain in bounds. These are headless checks, not a visual or frame-time benchmark.
+The traversal check moves 64 regions in one direction, checks the circular load radius of 6 and unload radius of 7, and verifies that cached height, control, and color edits survive a revisit. It changes runtime memory only. Headless checks cannot verify GPU texture-array contents or predict rendering frame times.
+
+## Updating edited maps
+
+Adding, removing, restoring, or rebasing regions requires a full `UpdateMaps()` rebuild: the region-to-texture-layer mapping can change. Marking only newly added regions `Edited` cannot repair the other layers' indices.
+
+For edits to already loaded regions, modify their maps, set `region.Edited = true`, then call `WorldGenerator.FlushTerrainEdits()`. This path updates all map types for the edited regions and clears the flags afterward. `Modified` is a separate persistence flag; it is not the selective upload flag. Keep generation settings unchanged during a world session.

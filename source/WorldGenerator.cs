@@ -60,6 +60,7 @@ public partial class WorldGenerator : Node
 	private Vector2I lastCenter = new(int.MinValue, int.MinValue);
 
 	private bool regionGenerationRunning;
+	private readonly Dictionary<Vector2I, ulong> synchronizedRegions = new();
 
 	public override void _Ready()
 	{
@@ -216,7 +217,7 @@ public partial class WorldGenerator : Node
 			foreach (var location in existingLocations)
 				data.RemoveRegionl(location, false);
 			if (existingLocations.Length > 0)
-				data.UpdateMaps();
+				RebuildRegionMaps(data);
 
 			var locations = GetGridLocations(Vector2I.Zero, Mathf.Clamp(RegionGridSize, 1, 32));
 			await GenerateLocationsAsync(data, locations, overwrite: true, editorOnly: true);
@@ -341,7 +342,7 @@ public partial class WorldGenerator : Node
 		WorldOriginRegionZ = checked(WorldOriginRegionZ + shift.Y);
 		var displacement = new Vector3(shift.X * (float)RegionSize, 0, shift.Y * (float)RegionSize);
 		ShiftWorldNodes(this, displacement);
-		data.UpdateMaps();
+		RebuildRegionMaps(data);
 		terrain.Collision.Update(rebuild: true);
 
 		var enemy = GetNode<CharacterBody3D>("Enemy");
@@ -435,7 +436,7 @@ public partial class WorldGenerator : Node
 			bool mapsUpdated = false;
 			if (restored)
 			{
-				data.UpdateMaps();
+				RebuildRegionMaps(data);
 				mapsUpdated = true;
 			}
 
@@ -461,7 +462,7 @@ public partial class WorldGenerator : Node
 				if (!IsInsideTree())
 					return;
 				CommitRegion(data, center, centerHeightData);
-				data.UpdateMaps();
+				RebuildRegionMaps(data);
 				mapsUpdated = true;
 				PlaceActorsOnTerrain(data);
 			}
@@ -469,7 +470,7 @@ public partial class WorldGenerator : Node
 			var pending = orderedRegions.Where(location => !data.HasRegion(location) && location != center).ToList();
 			await GenerateLocationsAsync(data, pending);
 			if (removed && pending.Count == 0 && !mapsUpdated)
-				data.UpdateMaps();
+				RebuildRegionMaps(data);
 
 			EmitSignal(SignalName.TerrainRegionsChanged);
 			// _Process compares the current player region with the completed request.
@@ -556,7 +557,7 @@ public partial class WorldGenerator : Node
 			double commitMs = Stopwatch.GetElapsedTime(commitStarted).TotalMilliseconds;
 
 			long mapsStarted = Stopwatch.GetTimestamp();
-			data.UpdateMaps();
+			RebuildRegionMaps(data);
 			double mapsMs = Stopwatch.GetElapsedTime(mapsStarted).TotalMilliseconds;
 
 			double yieldMs = 0;
@@ -600,6 +601,72 @@ public partial class WorldGenerator : Node
 		return result;
 	}
 
+
+	// Adding/removing/remapping regions changes texture-array layer indices.
+	// Those operations always require rebuilding all arrays, irrespective of Edited.
+	private void RebuildRegionMaps(Terrain3DData data)
+	{
+		// A caller may have marked edits while a generation batch was pending.
+		// Preserve their dirty state and ranges before this full upload consumes them.
+		foreach (Variant value in data.RegionLocations)
+		{
+			var region = data.GetRegion(value.AsVector2I());
+			if (region.Edited)
+			{
+				region.CalcHeightRange();
+				region.Modified = true;
+			}
+		}
+		data.UpdateMaps(Terrain3DRegion.MapType.Max, allRegions: true);
+		synchronizedRegions.Clear();
+		foreach (Variant value in data.RegionLocations)
+		{
+			var location = value.AsVector2I();
+			var region = data.GetRegion(location);
+			synchronizedRegions[location] = region.GetInstanceId();
+			region.Edited = false;
+		}
+	}
+
+	/// <summary>
+	/// Call on the main thread after modifying existing region maps and setting
+	/// their Edited flags. Returns false during streaming; retry after it completes.
+	/// Structural changes fall back to a complete rebuild.
+	/// </summary>
+	public bool FlushTerrainEdits()
+	{
+		if (terrain == null || !IsInsideTree() || regionGenerationRunning)
+			return false;
+		var data = terrain.Data;
+		var locations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
+		var edited = new List<Terrain3DRegion>();
+		bool structureChanged = locations.Length != synchronizedRegions.Count;
+		foreach (var location in locations)
+		{
+			var region = data.GetRegion(location);
+			structureChanged |= !synchronizedRegions.TryGetValue(location, out var id) || id != region.GetInstanceId();
+			if (!region.Edited)
+				continue;
+			region.CalcHeightRange();
+			region.Modified = true;
+			edited.Add(region);
+		}
+		if (!structureChanged && edited.Count == 0)
+			return true;
+		if (structureChanged)
+			RebuildRegionMaps(data);
+		else
+		{
+			// UpdateMaps does not reset Edited. Clear only after a successful upload.
+			data.UpdateMaps(Terrain3DRegion.MapType.Max, allRegions: false);
+			data.CalcHeightRange();
+			foreach (var region in edited)
+				region.Edited = false;
+		}
+		terrain.Collision.Update(rebuild: true);
+		EmitSignal(SignalName.TerrainRegionsChanged);
+		return true;
+	}
 
 	private void CommitRegion(Terrain3DData data, Vector2I location, byte[] heights, bool overwrite = false)
 	{
