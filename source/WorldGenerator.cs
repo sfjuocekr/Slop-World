@@ -190,6 +190,7 @@ public partial class WorldGenerator : Node
 			var snapshot = Terrain3DRegion.Bind(terrain.Data.GetRegion(location).Duplicate(false));
 			startingRegions[(location.X, location.Y)] = snapshot;
 		}
+		RecordSynchronizedRegions(terrain.Data);
 		GD.Print($"Loaded {terrain.Data.GetRegionCount()} saved terrain regions.");
 	}
 
@@ -618,6 +619,11 @@ public partial class WorldGenerator : Node
 			}
 		}
 		data.UpdateMaps(Terrain3DRegion.MapType.Max, allRegions: true);
+		RecordSynchronizedRegions(data);
+	}
+
+	private void RecordSynchronizedRegions(Terrain3DData data)
+	{
 		synchronizedRegions.Clear();
 		foreach (Variant value in data.RegionLocations)
 		{
