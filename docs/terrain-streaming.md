@@ -25,4 +25,6 @@ The traversal check moves 64 regions in one direction, checks the circular load 
 
 Adding, removing, restoring, or rebasing regions requires a full `UpdateMaps()` rebuild: the region-to-texture-layer mapping can change. Marking only newly added regions `Edited` cannot repair the other layers' indices.
 
-For edits to already loaded regions, modify their maps, set `region.Edited = true`, then call `WorldGenerator.FlushTerrainEdits()`. This path updates all map types for the edited regions and clears the flags afterward. `Modified` is a separate persistence flag; it is not the selective upload flag. Keep generation settings unchanged during a world session.
+For edits to already loaded regions, modify their maps, set `region.Edited = true`, then call `WorldGenerator.FlushTerrainEdits()`. The call is accepted immediately; it uploads Height, Control, and Color in separate frames and clears the flags after all three passes finish. `Modified` is a separate persistence flag; it is not the selective upload flag. Keep generation settings unchanged during a world session.
+
+Full rebuilds after generation, restore, removal, or rebase use the same three map passes across separate frames. The terrain can therefore show map types from adjacent update frames during a rebuild, and collision/navigation updates wait until the full sequence is complete.

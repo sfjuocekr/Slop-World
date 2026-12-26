@@ -221,7 +221,7 @@ public partial class WorldGenerator : Node
 			foreach (var location in existingLocations)
 				data.RemoveRegionl(location, false);
 			if (existingLocations.Length > 0)
-				RebuildRegionMaps(data);
+				await RebuildRegionMapsAsync(data);
 
 			var locations = GetGridLocations(Vector2I.Zero, Mathf.Clamp(RegionGridSize, 1, 32));
 			await GenerateLocationsAsync(data, locations, overwrite: true, editorOnly: true);
@@ -268,7 +268,7 @@ public partial class WorldGenerator : Node
 	// REGION STREAMING
 	// ---------------------------------------------------------
 
-	private void UpdateRegions(Vector3 playerPosition)
+	private async void UpdateRegions(Vector3 playerPosition)
 	{
 		var data = terrain.Data;
 		playerCamera = GetViewport().GetCamera3D();
@@ -281,7 +281,19 @@ public partial class WorldGenerator : Node
 			return;
 		if (NeedsRebase(center))
 		{
-			RebaseWorld(center);
+			regionGenerationRunning = true;
+			try
+			{
+				await RebaseWorldAsync(center);
+			}
+			catch (Exception error)
+			{
+				GD.PushError($"Terrain rebase failed: {error}");
+			}
+			finally
+			{
+				regionGenerationRunning = false;
+			}
 			center = data.GetRegionLocation(player.GlobalPosition);
 		}
 		lastCenter = center;
@@ -370,7 +382,7 @@ public partial class WorldGenerator : Node
 			center.Y + minOffset < RegionMapMin || center.Y + maxOffset > RegionMapMax;
 	}
 
-	private void RebaseWorld(Vector2I shift)
+	private async Task RebaseWorldAsync(Vector2I shift)
 	{
 		if (shift == Vector2I.Zero)
 			return;
@@ -413,7 +425,7 @@ public partial class WorldGenerator : Node
 		WorldOriginRegionZ = checked(WorldOriginRegionZ + shift.Y);
 		var displacement = new Vector3(shift.X * (float)RegionSize, 0, shift.Y * (float)RegionSize);
 		ShiftWorldNodes(this, displacement);
-		RebuildRegionMaps(data);
+		await RebuildRegionMapsAsync(data);
 		terrain.Collision.Update(rebuild: true);
 
 		var enemy = GetNode<CharacterBody3D>("Enemy");
@@ -505,7 +517,7 @@ public partial class WorldGenerator : Node
 			bool mapsUpdated = false;
 			if (restored)
 			{
-				RebuildRegionMaps(data);
+				await RebuildRegionMapsAsync(data);
 				mapsUpdated = true;
 			}
 
@@ -529,7 +541,7 @@ public partial class WorldGenerator : Node
 				if (!IsInsideTree())
 					return;
 				CommitRegion(data, center, centerHeightData);
-				RebuildRegionMaps(data);
+				await RebuildRegionMapsAsync(data);
 				mapsUpdated = true;
 				PlaceActorsOnTerrain(data);
 			}
@@ -537,7 +549,7 @@ public partial class WorldGenerator : Node
 			var pending = orderedRegions.Where(location => !data.HasRegion(location) && location != center).ToList();
 			await GenerateLocationsAsync(data, pending);
 			if (removed && pending.Count == 0 && !mapsUpdated)
-				RebuildRegionMaps(data);
+				await RebuildRegionMapsAsync(data);
 
 			EmitSignal(SignalName.TerrainRegionsChanged);
 			// _Process compares the current player region with the completed request.
@@ -621,7 +633,7 @@ public partial class WorldGenerator : Node
 			}
 			double commitMs = Stopwatch.GetElapsedTime(commitStarted).TotalMilliseconds;
 
-			RebuildRegionMaps(data);
+			await RebuildRegionMapsAsync(data);
 
 			double yieldMs = 0;
 			if (start + batchSize < locations.Count)
@@ -666,11 +678,11 @@ public partial class WorldGenerator : Node
 
 
 	// Adding/removing/remapping regions changes texture-array layer indices.
-	// Those operations always require rebuilding all arrays, irrespective of Edited.
-	private void RebuildRegionMaps(Terrain3DData data)
+	// Those operations always rebuild each map array, irrespective of Edited.
+	private async Task RebuildRegionMapsAsync(Terrain3DData data)
 	{
-		// A caller may have marked edits while a generation batch was pending.
-		// Preserve their dirty state and ranges before this full upload consumes them.
+		// Structural changes require all map arrays, but updating each type in
+		// its own frame keeps one large UpdateMaps call from monopolizing a frame.
 		foreach (Variant value in data.RegionLocations)
 		{
 			var region = data.GetRegion(value.AsVector2I());
@@ -680,7 +692,19 @@ public partial class WorldGenerator : Node
 				region.Modified = true;
 			}
 		}
-		UpdateMapsTimed(data, Terrain3DRegion.MapType.Max, allRegions: true, "full rebuild");
+
+		var mapTypes = new[]
+		{
+			Terrain3DRegion.MapType.Height,
+			Terrain3DRegion.MapType.Control,
+			Terrain3DRegion.MapType.Color
+		};
+		foreach (var mapType in mapTypes)
+		{
+			UpdateMapsTimed(data, mapType, allRegions: true, "full rebuild");
+			if (mapType != Terrain3DRegion.MapType.Color)
+				await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+		}
 		RecordSynchronizedRegions(data);
 	}
 
@@ -707,41 +731,66 @@ public partial class WorldGenerator : Node
 	/// <summary>
 	/// Call on the main thread after modifying existing region maps and setting
 	/// their Edited flags. Returns false during streaming; retry after it completes.
+	/// An accepted flush continues across frames and raises TerrainRegionsChanged when done.
 	/// Structural changes fall back to a complete rebuild.
 	/// </summary>
 	public bool FlushTerrainEdits()
 	{
 		if (terrain == null || !IsInsideTree() || regionGenerationRunning)
 			return false;
-		var data = terrain.Data;
-		var locations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
-		var edited = new List<Terrain3DRegion>();
-		bool structureChanged = locations.Length != synchronizedRegions.Count;
-		foreach (var location in locations)
+		_ = FlushTerrainEditsAcrossFramesAsync();
+		return true;
+	}
+
+	/// <summary>Uploads edited map types in separate frames to reduce a single-frame spike.</summary>
+	public void FlushTerrainEditsAcrossFrames()
+	{
+		FlushTerrainEdits();
+	}
+
+	private async Task FlushTerrainEditsAcrossFramesAsync()
+	{
+		regionGenerationRunning = true;
+		try
 		{
-			var region = data.GetRegion(location);
-			structureChanged |= !synchronizedRegions.TryGetValue(location, out var id) || id != region.GetInstanceId();
-			if (!region.Edited)
-				continue;
-			region.CalcHeightRange();
-			region.Modified = true;
-			edited.Add(region);
-		}
-		if (!structureChanged && edited.Count == 0)
-			return true;
-		if (structureChanged)
-			RebuildRegionMaps(data);
-		else
-		{
-			// UpdateMaps does not reset Edited. Clear only after a successful upload.
-			UpdateMapsTimed(data, Terrain3DRegion.MapType.Max, allRegions: false, "edited regions");
+			var data = terrain.Data;
+			var active = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
+			var edited = active.Select(data.GetRegion).Where(region => region.Edited).ToArray();
+			foreach (var region in edited)
+			{
+				region.CalcHeightRange();
+				region.Modified = true;
+			}
+			if (active.Length != synchronizedRegions.Count || active.Any(location =>
+				!synchronizedRegions.TryGetValue(location, out var id) || id != data.GetRegion(location).GetInstanceId()))
+			{
+				await RebuildRegionMapsAsync(data);
+				return;
+			}
+			if (edited.Length == 0)
+				return;
+			foreach (var mapType in new[] { Terrain3DRegion.MapType.Height, Terrain3DRegion.MapType.Control, Terrain3DRegion.MapType.Color })
+			{
+				UpdateMapsTimed(data, mapType, allRegions: false, $"edited {mapType}");
+				if (mapType != Terrain3DRegion.MapType.Color)
+					await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+				if (!IsInsideTree())
+					return;
+			}
 			data.CalcHeightRange();
 			foreach (var region in edited)
 				region.Edited = false;
+			terrain.Collision.Update(rebuild: true);
+			EmitSignal(SignalName.TerrainRegionsChanged);
 		}
-		terrain.Collision.Update(rebuild: true);
-		EmitSignal(SignalName.TerrainRegionsChanged);
-		return true;
+		catch (Exception error)
+		{
+			GD.PushError($"Terrain edit update failed: {error}");
+		}
+		finally
+		{
+			regionGenerationRunning = false;
+		}
 	}
 
 	private void CommitRegion(Terrain3DData data, Vector2I location, byte[] heights, bool overwrite = false)

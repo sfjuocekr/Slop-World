@@ -78,7 +78,9 @@ func check():
 	region.control_map.set_pixel(16, 16, Color(0, 0, 0))
 	region.color_map.set_pixel(16, 16, Color(0.9, 0.2, 0.1, 0.8))
 	region.edited = true
-	world.call("FlushTerrainEdits")
+	require(world.call("FlushTerrainEdits"), "Edit flush was not accepted")
+	while world.get("IsGeneratingRegions"):
+		await process_frame
 	require(not region.edited, "Edited flag remained set")
 	require(region.modified, "Edit not marked modified")
 	require(region.height_range.y >= 321.25, "Height range not recalculated")
