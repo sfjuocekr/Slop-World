@@ -7,7 +7,9 @@
 [ext_resource type="PackedScene" uid="uid://d2jihfohphuue" path="res://demo/components/UI.tscn" id="5_rxshj"]
 [ext_resource type="Script" uid="uid://brh8x1wnycrl5" path="res://demo/src/RuntimeNavigationBaker.gd" id="6_60blr"]
 [ext_resource type="Script" uid="uid://des50dgjni8ga" path="res://addons/terrain_3d/csharp/Terrain3D.cs" id="7_d8eau"]
+[ext_resource type="Script" uid="uid://cq4wvyd0gl2do" path="res://addons/terrain_3d/csharp/Terrain3DMaterial.cs" id="7_rxshj"]
 [ext_resource type="Material" uid="uid://cgk4glwmc4vk2" path="res://addons/terrain_3d/extras/shaders/M_ocean.tres" id="7_wps8k"]
+[ext_resource type="Script" uid="uid://myg4xtgeyn1n" path="res://addons/terrain_3d/csharp/Terrain3DAssets.cs" id="8_60blr"]
 
 [sub_resource type="NavigationMesh" id="NavigationMesh_6cvvw"]
 geometry_parsed_geometry_type = 1
@@ -52,6 +54,7 @@ show_contours = true
 show_slope = true
 show_navigation = true
 show_checkered = true
+script = ExtResource("7_rxshj")
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_rhmaj"]
 transparency = 4
@@ -75,11 +78,12 @@ lod0_range = 128.0
 
 [sub_resource type="Terrain3DAssets" id="Terrain3DAssets_60blr"]
 mesh_list = Array[Terrain3DMeshAsset]([SubResource("Terrain3DMeshAsset_rxshj")])
+script = ExtResource("8_60blr")
 
 [node name="Node" type="Node" unique_id=1081496607]
 script = ExtResource("1_608oh")
-LoadDistance = 4
-UnloadDistance = 4
+RegionDistance = 8.0
+UnloadGraceSeconds = 2.0
 CachedHeightMapLimit = 8192
 NoiseAmplitudeMeters = 300.0
 LogGenerationTimings = true

@@ -33,10 +33,10 @@ public partial class WorldGenerator : Node
 	public int WorldSeed { get; set; } = 12345;
 	[Export(PropertyHint.Range, "1,32,1")]
 	public int RegionGridSize { get; set; } = 3;
-	[Export(PropertyHint.Range, "1,15,1")]
-	public int LoadDistance { get; set; } = 6;
-	[Export(PropertyHint.Range, "1,15,1")]
-	public int UnloadDistance { get; set; } = 7;
+	[Export(PropertyHint.Range, "1,16,0.5")]
+	public float RegionDistance { get; set; } = 6.0f;
+	[Export(PropertyHint.Range, "0,10,0.25")]
+	public float UnloadGraceSeconds { get; set; } = 1.5f;
 	[Export(PropertyHint.Range, "1,16,1")]
 	public int GenerationWorkers { get; set; } = 8;
 	[Export(PropertyHint.Range, "0,8192,1")]
@@ -53,6 +53,7 @@ public partial class WorldGenerator : Node
 	public Terrain3D terrain;
 
 	private CharacterBody3D player;
+	private Camera3D playerCamera;
 
 	private bool runtimeReady;
 	private bool actorsPlaced;
@@ -61,6 +62,7 @@ public partial class WorldGenerator : Node
 
 	private bool regionGenerationRunning;
 	private readonly Dictionary<Vector2I, ulong> synchronizedRegions = new();
+	private readonly Dictionary<(long X, long Z), ulong> pendingRegionUnloads = new();
 
 	public override void _Ready()
 	{
@@ -68,6 +70,7 @@ public partial class WorldGenerator : Node
 			return;
 		var ui = GetNode<Control>("UI");
 		player = GetNode<CharacterBody3D>("Player");
+		playerCamera = GetViewport().GetCamera3D();
 
 		ui.Set("player", player);
 		player.SetPhysicsProcess(false);
@@ -268,6 +271,7 @@ public partial class WorldGenerator : Node
 	private void UpdateRegions(Vector3 playerPosition)
 	{
 		var data = terrain.Data;
+		playerCamera = GetViewport().GetCamera3D();
 
 		// Determine the player's current region.
 		Vector2I center = data.GetRegionLocation(playerPosition);
@@ -280,23 +284,87 @@ public partial class WorldGenerator : Node
 			RebaseWorld(center);
 			center = data.GetRegionLocation(player.GlobalPosition);
 		}
-		if (center == lastCenter)
-			return;
 		lastCenter = center;
 
-		var requiredRegions = GetCircularLocations(center, Mathf.Clamp(LoadDistance, 1, 15));
+		var requiredSet = GetGridLocations(center, Mathf.Clamp(RegionGridSize, 1, 32)).ToHashSet();
+		requiredSet.UnionWith(GetDirectionalRegions(center, playerCamera));
+		var requiredRegions = requiredSet.ToList();
+		bool hasMissing = requiredRegions.Any(location => !data.HasRegion(location));
+		var desiredWorld = requiredSet.Select(location =>
+			(WorldOriginRegionX + location.X, WorldOriginRegionZ + location.Y)).ToHashSet();
+		foreach (var world in desiredWorld)
+			pendingRegionUnloads.Remove(world);
+		ulong now = Time.GetTicksMsec();
+		ulong graceMs = (ulong)(Math.Max(0.0f, UnloadGraceSeconds) * 1000.0f);
+		var expiredLocations = new List<Vector2I>();
+		foreach (Variant value in data.RegionLocations)
+		{
+			var location = value.AsVector2I();
+			var world = (WorldOriginRegionX + location.X, WorldOriginRegionZ + location.Y);
+			if (desiredWorld.Contains(world))
+				continue;
+			if (!pendingRegionUnloads.TryGetValue(world, out var firstOutside))
+			{
+				if (graceMs == 0)
+					expiredLocations.Add(location);
+				else
+					pendingRegionUnloads[world] = now;
+			}
+			else if (now - firstOutside >= graceMs)
+			{
+				expiredLocations.Add(location);
+				pendingRegionUnloads.Remove(world);
+			}
+		}
+		bool hasExpired = expiredLocations.Count > 0;
+		if (!hasMissing && !hasExpired)
+			return;
 
 		// Generate missing regions in batches of up to eight workers;
 		// all Terrain3D resources and map updates remain on the main thread.
 		if (!regionGenerationRunning)
-			_ = GenerateMissingRegionsAsync(requiredRegions);
+			_ = GenerateMissingRegionsAsync(requiredRegions, expiredLocations);
+	}
+
+	private HashSet<Vector2I> GetDirectionalRegions(Vector2I center, Camera3D camera)
+	{
+		float baseDistance = Mathf.Clamp(RegionDistance, 1.0f, 16.0f);
+		if (camera == null)
+			return new HashSet<Vector2I>();
+
+		var forward = -camera.GlobalBasis.Z;
+		var flatForward = new Vector2(forward.X, forward.Z).Normalized();
+		int maximumRadius = Mathf.Clamp((int)Math.Ceiling(baseDistance), 1, 16);
+		var result = new HashSet<Vector2I>();
+		foreach (var location in GetCircularLocations(center, maximumRadius))
+		{
+			var delta = location - center;
+			float distance = delta.Length();
+			if (distance <= 0.001f)
+			{
+				result.Add(location);
+				continue;
+			}
+			var direction = new Vector2(delta.X, delta.Y) / distance;
+			float alignment = direction.Dot(flatForward);
+			float limit = baseDistance;
+			// Expand ahead only inside a forward cone. Side-facing regions remain
+			// in the configured safety grid instead of being pulled in as the
+			// camera sweeps across the horizon.
+			if (alignment >= 0.5f && distance < limit)
+				result.Add(location);
+		}
+		return result;
 	}
 
 	private bool NeedsRebase(Vector2I center)
 	{
-		int radius = Mathf.Clamp(Math.Max(LoadDistance, UnloadDistance), 1, 15);
-		int minOffset = -radius;
-		int maxOffset = radius;
+		int size = Mathf.Clamp(RegionGridSize, 1, 32);
+		int minOffset = -(size / 2);
+		int maxOffset = minOffset + size - 1;
+		int viewRadius = Mathf.Clamp((int)Math.Ceiling(RegionDistance), 1, 16);
+		minOffset = Math.Min(minOffset, -viewRadius);
+		maxOffset = Math.Max(maxOffset, viewRadius);
 		return Math.Abs((long)center.X) >= RebaseThreshold || Math.Abs((long)center.Y) >= RebaseThreshold ||
 			center.X + minOffset < RegionMapMin || center.X + maxOffset > RegionMapMax ||
 			center.Y + minOffset < RegionMapMin || center.Y + maxOffset > RegionMapMax;
@@ -310,8 +378,10 @@ public partial class WorldGenerator : Node
 		var retained = new List<Terrain3DRegion>();
 		// A large saved starting grid is a reusable cache, not the live terrain
 		// window. Keep only the post-rebase window in Terrain3D's active maps.
-		var activeWindow = GetCircularLocations(Vector2I.Zero, Mathf.Clamp(UnloadDistance, 1, 15))
-			.ToHashSet();
+		var activeWindow = new HashSet<Vector2I>();
+		for (int x = RegionMapMin; x <= RegionMapMax; x++)
+			for (int z = RegionMapMin; z <= RegionMapMax; z++)
+				activeWindow.Add(new Vector2I(x, z));
 		var locations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
 		foreach (var location in locations)
 		{
@@ -381,8 +451,7 @@ public partial class WorldGenerator : Node
 		var world = (WorldOriginRegionX + local.X, WorldOriginRegionZ + local.Y);
 		if (regionCache.TryGetValue(world, out var cached))
 		{
-			if (LogGenerationTimings)
-				GD.Print($"Reused cached Terrain3DRegion for world region ({world.Item1}, {world.Item2}).");
+			// GD.Print($"Reused cached Terrain3DRegion for world region ({world.Item1}, {world.Item2}).");
 			var cachedCopy = Terrain3DRegion.Bind(cached.Duplicate(false));
 			cachedCopy.Location = local;
 			cachedCopy.Deleted = false;
@@ -403,19 +472,18 @@ public partial class WorldGenerator : Node
 		return true;
 	}
 
-	private async Task GenerateMissingRegionsAsync(List<Vector2I> requestedRegions)
+	private async Task GenerateMissingRegionsAsync(List<Vector2I> requestedRegions, List<Vector2I> expiredLocations)
 	{
 		regionGenerationRunning = true;
 		try
 		{
 			var data = terrain.Data;
 			Vector2I center = data.GetRegionLocation(player.GlobalPosition);
-			var retainedLocations = GetCircularLocations(center, Mathf.Clamp(Math.Max(LoadDistance, UnloadDistance), 1, 15)).ToHashSet();
 			bool removed = false;
 			var currentLocations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
-			foreach (var location in currentLocations)
+			foreach (var location in expiredLocations)
 			{
-				if (retainedLocations.Contains(location))
+				if (!data.HasRegion(location))
 					continue;
 				var world = (WorldOriginRegionX + location.X, WorldOriginRegionZ + location.Y);
 				var region = data.GetRegion(location);
@@ -454,12 +522,10 @@ public partial class WorldGenerator : Node
 				{
 					long generationStarted = Stopwatch.GetTimestamp();
 					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude));
-					if (LogGenerationTimings)
-						GD.Print($"Generated heightmap for world region ({worldX}, {worldZ}) in {Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds:0.0} ms.");
+					// GD.Print($"Generated heightmap for world region ({worldX}, {worldZ}) in {Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds:0.0} ms.");
 					CacheHeightMap(centerCacheKey, centerHeightData);
 				}
-				else if (LogGenerationTimings)
-					GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
+				// GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
 				if (!IsInsideTree())
 					return;
 				CommitRegion(data, center, centerHeightData);
@@ -530,8 +596,7 @@ public partial class WorldGenerator : Node
 				var cacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude);
 				if (generatedHeightMaps.TryGetValue(cacheKey, out var cachedHeights))
 				{
-					if (LogGenerationTimings)
-						GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
+					// GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
 					return Task.FromResult((location, heights: cachedHeights, cacheKey, generationMs: 0.0));
 				}
 
@@ -550,16 +615,13 @@ public partial class WorldGenerator : Node
 			long commitStarted = Stopwatch.GetTimestamp();
 			foreach (var result in results)
 			{
-				if (LogGenerationTimings && result.generationMs > 0)
-					GD.Print($"Generated heightmap for world region ({result.cacheKey.X}, {result.cacheKey.Z}) in {result.generationMs:0.0} ms.");
+				// if (LogGenerationTimings && result.generationMs > 0) GD.Print($"Generated heightmap for world region ({result.cacheKey.X}, {result.cacheKey.Z}) in {result.generationMs:0.0} ms.");
 				CacheHeightMap(result.cacheKey, result.heights);
 				CommitRegion(data, result.location, result.heights, overwrite);
 			}
 			double commitMs = Stopwatch.GetElapsedTime(commitStarted).TotalMilliseconds;
 
-			long mapsStarted = Stopwatch.GetTimestamp();
 			RebuildRegionMaps(data);
-			double mapsMs = Stopwatch.GetElapsedTime(mapsStarted).TotalMilliseconds;
 
 			double yieldMs = 0;
 			if (start + batchSize < locations.Count)
@@ -569,7 +631,7 @@ public partial class WorldGenerator : Node
 				yieldMs = Stopwatch.GetElapsedTime(yieldStarted).TotalMilliseconds;
 			}
 			if (LogGenerationTimings)
-				GD.Print($"Terrain batch {start / batchSize + 1}: {batch.Length} regions, workers {workersMs:0.0} ms, commit {commitMs:0.0} ms, UpdateMaps {mapsMs:0.0} ms, frame yield {yieldMs:0.0} ms");
+				GD.Print($"Terrain batch {start / batchSize + 1}: {batch.Length} regions, workers {workersMs:0.0} ms, commit {commitMs:0.0} ms, frame yield {yieldMs:0.0} ms");
 		}
 	}
 
@@ -618,8 +680,16 @@ public partial class WorldGenerator : Node
 				region.Modified = true;
 			}
 		}
-		data.UpdateMaps(Terrain3DRegion.MapType.Max, allRegions: true);
+		UpdateMapsTimed(data, Terrain3DRegion.MapType.Max, allRegions: true, "full rebuild");
 		RecordSynchronizedRegions(data);
+	}
+
+	private void UpdateMapsTimed(Terrain3DData data, Terrain3DRegion.MapType mapType, bool allRegions, string reason)
+	{
+		long started = Stopwatch.GetTimestamp();
+		data.UpdateMaps(mapType, allRegions);
+		if (LogGenerationTimings)
+			GD.Print($"UpdateMaps ({reason}, map={mapType}, allRegions={allRegions}) took {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.0} ms.");
 	}
 
 	private void RecordSynchronizedRegions(Terrain3DData data)
@@ -664,7 +734,7 @@ public partial class WorldGenerator : Node
 		else
 		{
 			// UpdateMaps does not reset Edited. Clear only after a successful upload.
-			data.UpdateMaps(Terrain3DRegion.MapType.Max, allRegions: false);
+			UpdateMapsTimed(data, Terrain3DRegion.MapType.Max, allRegions: false, "edited regions");
 			data.CalcHeightRange();
 			foreach (var region in edited)
 				region.Edited = false;
@@ -688,7 +758,7 @@ public partial class WorldGenerator : Node
 		region.SetMap(Terrain3DRegion.MapType.Height, image);
 		region.CalcHeightRange();
 		region.Modified = true;
-		GD.Print($"Applied heightmap to world region ({WorldOriginRegionX + location.X}, {WorldOriginRegionZ + location.Y}) at local {location}, height range: {region.HeightRange}");
+		// GD.Print($"Applied heightmap to world region ({WorldOriginRegionX + location.X}, {WorldOriginRegionZ + location.Y}) at local {location}, height range: {region.HeightRange}");
 	}
 
 	private static HeightMapCacheKey MakeHeightMapCacheKey(long worldX, long worldZ, int seed, float amplitude) =>

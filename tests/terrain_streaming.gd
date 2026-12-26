@@ -35,12 +35,20 @@ func loaded_circle_is_complete(radius):
 						return false
 	return true
 
+func safety_grid_is_complete():
+	var center = local_center()
+	for x in range(-1, 2):
+		for z in range(-1, 2):
+			if not terrain.data.has_region(center + Vector2i(x, z)):
+				return false
+	return true
+
 func move_to(absolute_region):
 	var local = absolute_region - origin()
 	player.global_position = Vector3(local.x * 2048.0 + 1024, 500, local.y * 2048.0 + 1024)
 	for frame in range(3000):
 		await create_timer(0.01).timeout
-		if not world.get("IsGeneratingRegions") and absolute_center() == absolute_region and loaded_circle_is_complete(6):
+		if not world.get("IsGeneratingRegions") and absolute_center() == absolute_region and safety_grid_is_complete():
 			await physics_frame
 			return true
 	require(false, "Streaming timed out for " + str(absolute_region))
@@ -48,9 +56,9 @@ func move_to(absolute_region):
 
 func check():
 	world = load("res://scenes/WorldGeneratorCS.tscn").instantiate()
-	world.set("RegionGridSize", 16)
-	world.set("LoadDistance", 6)
-	world.set("UnloadDistance", 7)
+	world.set("RegionGridSize", 3)
+	world.set("RegionDistance", 4.0)
+	world.set("UnloadGraceSeconds", 0.0)
 	root.add_child(world)
 	current_scene = world
 	terrain = world.get_node("Terrain3D")
@@ -68,12 +76,14 @@ func check():
 	for step in range(65):
 		var target = Vector2i(step, 0)
 		if await move_to(target):
-			require(loaded_circle_is_complete(6), "Missing loaded-radius region at " + str(target))
+			var local_center = local_center()
+			for x in range(-1, 2):
+				for z in range(-1, 2):
+					require(terrain.data.has_region(local_center + Vector2i(x, z)), "Missing configured safety region at " + str(target))
 			var center = local_center()
 			for value in terrain.data.region_locations:
 				var delta = value - center
-				require(delta.x * delta.x + delta.y * delta.y <= 49, "Region remained beyond unload radius at " + str(target) + ": " + str(value))
-			require(terrain.data.get_region_count() <= 149, "Active region count exceeded radius-7 circle at " + str(target))
+				require(delta.length() <= 6.01, "Region remained beyond directional load range at " + str(target) + ": " + str(value))
 			if step % 8 == 0:
 				print("CHECK traversed=", step, " world=", target, " origin=", origin(), " active=", terrain.data.get_region_count())
 

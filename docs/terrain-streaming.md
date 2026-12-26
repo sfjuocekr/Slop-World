@@ -8,6 +8,8 @@ On rebasing, overlapping height, control, and color maps are retained at their n
 
 The saved starting regions are kept as immutable snapshots and restored when revisited. Runtime generation never saves rebased local coordinates into `terrain_data`. Procedural regions outside the starting area are regenerated deterministically after eviction. Runtime terrain edits outside the saved starting area are not persisted by this prototype. Keep the seed and amplitude unchanged during a play session. Numeric coordinates remain finite even though there is no designed world edge.
 
+Runtime always keeps the configured `RegionGridSize` window around the player loaded. Beyond that safety window, one `RegionDistance` setting extends a forward cone up to the slider distance, capped by Terrain3D's local map boundary. No distance based regions are added behind the camera. Regions outside the desired set are marked for unload and removed only after `UnloadGraceSeconds` passes without becoming desired again. The plan is checked as the camera moves or turns.
+
 ## Verification
 
 Build the project, then run:
