@@ -84,7 +84,7 @@ script = ExtResource("8_60blr")
 script = ExtResource("1_608oh")
 RegionDistance = 8.0
 UnloadGraceSeconds = 2.0
-CachedHeightMapLimit = 8192
+CachedHeightMapLimit = 1024
 NoiseAmplitudeMeters = 300.0
 LogGenerationTimings = true
 

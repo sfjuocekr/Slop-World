@@ -6,31 +6,33 @@ Start a clean Godot project that tests large, continuous terrain generation with
 
 This is a small terrain experiment. Biomes, water simulation, vegetation, and detailed landform systems can come later.
 
-## First milestone
+## Current prototype
 
-Generate and display a 3 × 3 grid of Terrain3D regions. Each region is 2048 × 2048 metres, for a visible 6144 × 6144 metre window. Use region coordinates `(-1..1, -1..1)`; Terrain3D region boundaries lie on multiples of the region size, so region `(0, 0)` occupies world X/Z from 0 to 2048 rather than being centered on the world origin. Use floor division when converting negative world positions to region coordinates.
+Each Terrain3D region covers 2048 × 2048 metres and stores 256 × 256 samples, so vertex spacing is 8 metres. The initial safety grid is 3 × 3 by default. A forward cone can load more regions up to the configured distance, with a grace period before unloading regions that leave the desired set. Terrain3D's local map is 32 × 32 regions; the world generator rebases that window as the player travels.
 
-Terrain3D regions can be configured from 64 m to 2048 m. Region coordinates are integer grid coordinates derived by flooring world position divided by region size. Terrain3D only allocates data for regions that are created; empty space between allocated regions has configurable background behavior. Its clipmap mesh provides camera-centered level of detail. The addon documents a limit of 1024 regions, so this first grid is comfortably within it.
+Terrain3D region boundaries lie on multiples of the region size, so region `(0, 0)` occupies world X/Z from 0 to 2048 rather than being centered on the world origin. Region coordinates are derived by flooring world position divided by region size, including at negative positions.
 
-## Noise and continuity
+## Noise and resolution
 
-Use one fixed world seed and sample noise using absolute X/Z world coordinates, not coordinates local to each region. Adjacent regions must use the same coordinate convention and noise settings so heights line up at their borders. Support negative coordinates. Keep the first height range modest so the world reads as broadly flat, with gentle variation that is easy to inspect.
+Heightmaps use deterministic custom value noise sampled in absolute world X/Z coordinates. `WorldSeed`, `HeightNoiseFrequency`, and `NoiseAmplitudeMeters` control newly generated heights. The frequency is measured in noise lattice steps per metre; lower values make broader terrain features. The generator samples at 8-metre intervals to fill Terrain3D's 256 × 256 height map.
 
-The initial target is a fixed 3 × 3 window. It demonstrates the terrain field, not infinite traversal by itself. Treat it as a stepping stone to a moving window: when the player approaches an outer edge, generate the next region row or column and release distant regions. Preserve deterministic overlap when that streaming step is added.
+`SurfaceNoiseFrequency` controls a separate FastNoiseLite resource used to make the procedural albedo and normal material textures. Their `textureSize` value of 512 is the resolution of those repeating surface textures. It does not set the Terrain3D heightmap resolution or affect the height noise.
+
+The Generate Regions inspector button clears the active regions and regenerates the configured square using the current seed and height settings. At runtime, saved starting regions are reused as authored snapshots; changing generation settings does not rewrite those saved maps. Regions generated outside that starting area use the current settings and are cached by world coordinate, seed, amplitude, and height frequency.
 
 ## Existing prototype reference
 
-`source/WorldGenerator.cs` demonstrates the basic approach: create a Terrain3D node, configure its material and assets, generate a 2048 × 2048 single-channel floating-point height image using `FastNoiseLite`, then import it into Terrain3D with a chosen height range. It currently sets a 1024 m region size and imports one image at an offset, sampling image-local coordinates. That does not establish a correct one-image-per-2048 m-region mapping. Set the intended region size explicitly and verify the installed addon's `Terrain3DData.ImportImages` dimensions and placement behavior before implementing the nine-region import. Sample every region from absolute world X/Z coordinates with one seed; do not restart noise at each region edge.
+`source/WorldGenerator.cs` owns region generation, caching, streaming, rebasing, terrain material setup, and navigation notifications. Height generation runs on worker tasks using plain C# noise code; Terrain3D resources and `UpdateMaps` calls stay on the main thread. Full map updates are split into Height, Control, and Color passes across frames.
 
 Keep generation responsibilities simple: choose region coordinates, sample heights, import region data, and make the result visible. Avoid coupling the first prototype to the older reference project's soil, hydrology, voxel, or simulation systems.
 
 ## Initial acceptance checks
 
-- Nine regions appear as a centered 3 × 3 grid, each 2048 m square.
-- The player can move across the full grid without visible gaps or height jumps at region borders.
-- Rebuilding the same seed produces the same heights.
-- Negative-coordinate regions generate consistently with positive-coordinate regions.
-- Changing the seed changes the terrain while preserving continuity.
+- Generated regions use 256 × 256 maps with 8 m vertex spacing and cover 2048 m each.
+- Neighboring regions use absolute coordinates and have no noise discontinuity at borders.
+- The same seed and generation settings reproduce the same generated heights.
+- Streaming keeps the configured safety grid and loads the forward region set as the camera moves.
+- Changing the height frequency changes terrain feature scale; changing surface frequency changes material texture detail.
 
 ## Terrain3D references
 

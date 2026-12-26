@@ -27,7 +27,7 @@ public partial class WorldGenerator : Node
 	private readonly Dictionary<(long X, long Z), Terrain3DRegion> regionCache = new();
 	private readonly Dictionary<HeightMapCacheKey, byte[]> generatedHeightMaps = new();
 	private readonly Queue<(HeightMapCacheKey Key, byte[] Heights)> generatedHeightMapOrder = new();
-	private readonly record struct HeightMapCacheKey(long X, long Z, int Seed, int AmplitudeBits);
+	private readonly record struct HeightMapCacheKey(long X, long Z, int Seed, int AmplitudeBits, int FrequencyBits);
 	[ExportGroup("Terrain Generation")]
 	[Export]
 	public int WorldSeed { get; set; } = 12345;
@@ -43,7 +43,10 @@ public partial class WorldGenerator : Node
 	public int CachedHeightMapLimit { get; set; } = 512;
 	[ExportToolButton("Generate Regions")]
 	public Callable GenerateButton => Callable.From(GenerateRegionsInEditor);
-	private const float NoiseFrequency = 0.0005f;
+	[Export(PropertyHint.Range, "0.00005,0.005,0.00005,or_greater")]
+	public float HeightNoiseFrequency { get; set; } = 0.0005f;
+	[Export(PropertyHint.Range, "0.0005,0.02,0.0005,or_greater")]
+	public float SurfaceNoiseFrequency { get; set; } = 0.004f;
 	[Export(PropertyHint.Range, "0,300,1")]
 	public float NoiseAmplitudeMeters { get; set; } = 75.0f;
 	[ExportGroup("Debug")]
@@ -492,7 +495,6 @@ public partial class WorldGenerator : Node
 			var data = terrain.Data;
 			Vector2I center = data.GetRegionLocation(player.GlobalPosition);
 			bool removed = false;
-			var currentLocations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
 			foreach (var location in expiredLocations)
 			{
 				if (!data.HasRegion(location))
@@ -527,13 +529,14 @@ public partial class WorldGenerator : Node
 				int resolution = (int)terrain.RegionSize;
 				int seed = WorldSeed;
 				float amplitude = NoiseAmplitudeMeters;
+				float frequency = Math.Max(0.00005f, HeightNoiseFrequency);
 				long worldX = WorldOriginRegionX + center.X;
 				long worldZ = WorldOriginRegionZ + center.Y;
-				var centerCacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude);
+				var centerCacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude, frequency);
 				if (!generatedHeightMaps.TryGetValue(centerCacheKey, out var centerHeightData))
 				{
 					long generationStarted = Stopwatch.GetTimestamp();
-					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude));
+					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude, frequency));
 					// GD.Print($"Generated heightmap for world region ({worldX}, {worldZ}) in {Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds:0.0} ms.");
 					CacheHeightMap(centerCacheKey, centerHeightData);
 				}
@@ -598,6 +601,7 @@ public partial class WorldGenerator : Node
 			int resolution = (int)terrain.RegionSize;
 			int seed = WorldSeed;
 			float amplitude = NoiseAmplitudeMeters;
+			float frequency = Math.Max(0.00005f, HeightNoiseFrequency);
 			long originX = WorldOriginRegionX;
 			long originZ = WorldOriginRegionZ;
 			long workersStarted = Stopwatch.GetTimestamp();
@@ -605,7 +609,7 @@ public partial class WorldGenerator : Node
 			{
 				long worldX = originX + location.X;
 				long worldZ = originZ + location.Y;
-				var cacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude);
+				var cacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude, frequency);
 				if (generatedHeightMaps.TryGetValue(cacheKey, out var cachedHeights))
 				{
 					// GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
@@ -615,7 +619,7 @@ public partial class WorldGenerator : Node
 				return Task.Run(() =>
 				{
 					long generationStarted = Stopwatch.GetTimestamp();
-					var heights = GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude);
+					var heights = GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude, frequency);
 					return (location, heights, cacheKey, generationMs: Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds);
 				});
 			}).ToArray();
@@ -810,8 +814,8 @@ public partial class WorldGenerator : Node
 		// GD.Print($"Applied heightmap to world region ({WorldOriginRegionX + location.X}, {WorldOriginRegionZ + location.Y}) at local {location}, height range: {region.HeightRange}");
 	}
 
-	private static HeightMapCacheKey MakeHeightMapCacheKey(long worldX, long worldZ, int seed, float amplitude) =>
-		new(worldX, worldZ, seed, BitConverter.SingleToInt32Bits(amplitude));
+	private static HeightMapCacheKey MakeHeightMapCacheKey(long worldX, long worldZ, int seed, float amplitude, float frequency) =>
+		new(worldX, worldZ, seed, BitConverter.SingleToInt32Bits(amplitude), BitConverter.SingleToInt32Bits(frequency));
 
 	private void CacheRegion((long X, long Z) world, Terrain3DRegion region)
 	{
@@ -822,7 +826,7 @@ public partial class WorldGenerator : Node
 
 	private void CacheHeightMap(HeightMapCacheKey key, byte[] heights)
 	{
-		int limit = Mathf.Clamp(CachedHeightMapLimit, 0, 2048);
+		int limit = Mathf.Clamp(CachedHeightMapLimit, 0, 8192);
 		if (limit == 0 || generatedHeightMaps.ContainsKey(key))
 			return;
 
@@ -840,7 +844,7 @@ public partial class WorldGenerator : Node
 	// REGION GENERATION
 	// ---------------------------------------------------------
 
-	private static byte[] GenerateHeightMapData(long regionX, long regionZ, int resolution, int seed, float amplitude)
+	private static byte[] GenerateHeightMapData(long regionX, long regionZ, int resolution, int seed, float amplitude, float frequency)
 	{
 		var pixels = new byte[resolution * resolution * sizeof(float)];
 
@@ -855,7 +859,8 @@ public partial class WorldGenerator : Node
 				float height = SampleNoise(
 					offsetX + x * sampleSpacing,
 					offsetZ + z * sampleSpacing,
-					seed
+					seed,
+					frequency
 				);
 
 				height *= amplitude;
@@ -868,10 +873,10 @@ public partial class WorldGenerator : Node
 	}
 
 	// Pure C# noise keeps worker tasks away from Godot Resource APIs.
-	private static float SampleNoise(double worldX, double worldZ, int seed)
+	private static float SampleNoise(double worldX, double worldZ, int seed, float frequency)
 	{
-		double sampleX = worldX * NoiseFrequency;
-		double sampleZ = worldZ * NoiseFrequency;
+		double sampleX = worldX * frequency;
+		double sampleZ = worldZ * frequency;
 		long x0 = (long)Math.Floor(sampleX);
 		long z0 = (long)Math.Floor(sampleZ);
 		float tx = Smooth((float)(sampleX - x0));
@@ -907,7 +912,7 @@ public partial class WorldGenerator : Node
 	{
 		var fnl = new FastNoiseLite
 		{
-			Frequency = 0.004f
+			Frequency = Math.Max(0.0005f, SurfaceNoiseFrequency)
 		};
 
 		var albNoiseTex = new NoiseTexture2D
