@@ -9,6 +9,7 @@
 [ext_resource type="Script" uid="uid://des50dgjni8ga" path="res://addons/terrain_3d/csharp/Terrain3D.cs" id="7_d8eau"]
 [ext_resource type="Script" uid="uid://cq4wvyd0gl2do" path="res://addons/terrain_3d/csharp/Terrain3DMaterial.cs" id="7_rhmaj"]
 [ext_resource type="Script" uid="uid://myg4xtgeyn1n" path="res://addons/terrain_3d/csharp/Terrain3DAssets.cs" id="8_rxshj"]
+[ext_resource type="Material" uid="uid://cgk4glwmc4vk2" path="res://addons/terrain_3d/extras/shaders/M_ocean.tres" id="9_rxshj"]
 
 [sub_resource type="NavigationMesh" id="NavigationMesh_6cvvw"]
 geometry_parsed_geometry_type = 1
@@ -58,8 +59,12 @@ script = ExtResource("8_rxshj")
 
 [node name="Node" type="Node" unique_id=1081496607]
 script = ExtResource("1_608oh")
-RegionGridSize = 8
+RegionGridSize = 16
+LoadDistance = 8
+UnloadDistance = 8
+CachedHeightMapLimit = 1024
 NoiseAmplitudeMeters = 300.0
+LogGenerationTimings = true
 
 [node name="Environment" parent="." unique_id=1113255529 instance=ExtResource("2_d8eau")]
 
@@ -84,8 +89,10 @@ player = NodePath("../Player")
 data_directory = "res://terrain_data"
 material = SubResource("Terrain3DMaterial_d8eau")
 assets = SubResource("Terrain3DAssets_rxshj")
+keep_uncompressed_color = false
 vertex_spacing = 8.0
 displacement_sharpness = 0.5
+ocean_material = ExtResource("9_rxshj")
 free_editor_textures = false
 show_checkered = true
 top_level = true

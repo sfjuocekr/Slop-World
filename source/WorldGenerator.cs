@@ -2,6 +2,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using TokisanGames;
@@ -16,7 +17,6 @@ public partial class WorldGenerator : Node
 	private const int RegionSize = 2048;
 	private const int RegionMapMin = -16;
 	private const int RegionMapMax = 15;
-	private const int WorkerCount = 8;
 	private const int RebaseThreshold = 8;
 
 	// Absolute region at local (0, 0). Terrain3D only sees local coordinates.
@@ -24,16 +24,30 @@ public partial class WorldGenerator : Node
 	public long WorldOriginRegionZ { get; private set; }
 	public bool IsGeneratingRegions => regionGenerationRunning;
 	private readonly Dictionary<(long X, long Z), Terrain3DRegion> startingRegions = new();
+	private readonly Dictionary<HeightMapCacheKey, byte[]> generatedHeightMaps = new();
+	private readonly Queue<(HeightMapCacheKey Key, byte[] Heights)> generatedHeightMapOrder = new();
+	private readonly record struct HeightMapCacheKey(long X, long Z, int Seed, int AmplitudeBits);
 	[ExportGroup("Terrain Generation")]
 	[Export]
 	public int WorldSeed { get; set; } = 12345;
 	[Export(PropertyHint.Range, "1,32,1")]
 	public int RegionGridSize { get; set; } = 3;
+	[Export(PropertyHint.Range, "1,15,1")]
+	public int LoadDistance { get; set; } = 6;
+	[Export(PropertyHint.Range, "1,15,1")]
+	public int UnloadDistance { get; set; } = 7;
+	[Export(PropertyHint.Range, "1,16,1")]
+	public int GenerationWorkers { get; set; } = 8;
+	[Export(PropertyHint.Range, "0,2048,1")]
+	public int CachedHeightMapLimit { get; set; } = 512;
 	[ExportToolButton("Generate Regions")]
 	public Callable GenerateButton => Callable.From(GenerateRegionsInEditor);
 	private const float NoiseFrequency = 0.0005f;
 	[Export(PropertyHint.Range, "0,300,1")]
 	public float NoiseAmplitudeMeters { get; set; } = 75.0f;
+	[ExportGroup("Debug")]
+	[Export]
+	public bool LogGenerationTimings { get; set; }
 
 	public Terrain3D terrain;
 
@@ -72,7 +86,11 @@ public partial class WorldGenerator : Node
 
 	private async Task CreateTerrainAsync()
 	{
+		if (Engine.IsEditorHint())
+			return;
 		await CreateTerrain();
+		if (Engine.IsEditorHint() || !IsInsideTree())
+			return;
 
 		// Spawn within the center region, away from grid boundaries.
 		player.GlobalPosition = new Vector3(RegionSize / 2f, 50, RegionSize / 2f);
@@ -194,7 +212,9 @@ public partial class WorldGenerator : Node
 		{
 			var data = terrain.Data;
 			var locations = GetGridLocations(Vector2I.Zero, Mathf.Clamp(RegionGridSize, 1, 32));
-			await GenerateLocationsAsync(data, locations, overwrite: true);
+			await GenerateLocationsAsync(data, locations, overwrite: true, editorOnly: true);
+			if (!Engine.IsEditorHint() || !IsInsideTree())
+				return;
 			DirAccess.MakeDirRecursiveAbsolute(ProjectSettings.GlobalizePath(TerrainDataDirectory));
 			data.SaveDirectory(TerrainDataDirectory);
 			GD.Print($"Generated {RegionGridSize}x{RegionGridSize} regions with seed {WorldSeed}.");
@@ -255,7 +275,7 @@ public partial class WorldGenerator : Node
 			return;
 		lastCenter = center;
 
-		var requiredRegions = GetGridLocations(center, Mathf.Clamp(RegionGridSize, 1, 32));
+		var requiredRegions = GetCircularLocations(center, Mathf.Clamp(LoadDistance, 1, 15));
 
 		// Generate missing regions in batches of up to eight workers;
 		// all Terrain3D resources and map updates remain on the main thread.
@@ -265,9 +285,9 @@ public partial class WorldGenerator : Node
 
 	private bool NeedsRebase(Vector2I center)
 	{
-		int size = Mathf.Clamp(RegionGridSize, 1, 32);
-		int minOffset = -(size / 2);
-		int maxOffset = minOffset + size - 1;
+		int radius = Mathf.Clamp(Math.Max(LoadDistance, UnloadDistance), 1, 15);
+		int minOffset = -radius;
+		int maxOffset = radius;
 		return Math.Abs((long)center.X) >= RebaseThreshold || Math.Abs((long)center.Y) >= RebaseThreshold ||
 			center.X + minOffset < RegionMapMin || center.X + maxOffset > RegionMapMax ||
 			center.Y + minOffset < RegionMapMin || center.Y + maxOffset > RegionMapMax;
@@ -279,11 +299,15 @@ public partial class WorldGenerator : Node
 			return;
 		var data = terrain.Data;
 		var retained = new List<Terrain3DRegion>();
+		// A large saved starting grid is a reusable cache, not the live terrain
+		// window. Keep only the post-rebase window in Terrain3D's active maps.
+		var activeWindow = GetCircularLocations(Vector2I.Zero, Mathf.Clamp(UnloadDistance, 1, 15))
+			.ToHashSet();
 		var locations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
 		foreach (var location in locations)
 		{
 			var destination = location - shift;
-			if (IsLocalRegion(destination))
+			if (activeWindow.Contains(destination))
 			{
 				// remove_region marks its resource deleted and keeps it in a dictionary.
 				// Use a new resource so moving it cannot revive the old dictionary entry.
@@ -361,6 +385,16 @@ public partial class WorldGenerator : Node
 		{
 			var data = terrain.Data;
 			Vector2I center = data.GetRegionLocation(player.GlobalPosition);
+			var retainedLocations = GetCircularLocations(center, Mathf.Clamp(Math.Max(LoadDistance, UnloadDistance), 1, 15)).ToHashSet();
+			bool removed = false;
+			var currentLocations = data.RegionLocations.Select(value => value.AsVector2I()).ToArray();
+			foreach (var location in currentLocations)
+			{
+				if (retainedLocations.Contains(location))
+					continue;
+				data.RemoveRegionl(location, false);
+				removed = true;
+			}
 			var orderedRegions = requestedRegions
 				.OrderBy(location => (location.X - center.X) * (location.X - center.X) +
 					(location.Y - center.Y) * (location.Y - center.Y))
@@ -371,8 +405,12 @@ public partial class WorldGenerator : Node
 			bool restored = false;
 			foreach (var location in requestedRegions)
 				restored |= RestoreStartingRegion(data, location);
+			bool mapsUpdated = false;
 			if (restored)
+			{
 				data.UpdateMaps();
+				mapsUpdated = true;
+			}
 
 			// Generate the center first so the player can stand on terrain promptly.
 			if (requestedRegions.Contains(center) && !data.HasRegion(center))
@@ -382,16 +420,29 @@ public partial class WorldGenerator : Node
 				float amplitude = NoiseAmplitudeMeters;
 				long worldX = WorldOriginRegionX + center.X;
 				long worldZ = WorldOriginRegionZ + center.Y;
-				var centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude));
+				var centerCacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude);
+				if (!generatedHeightMaps.TryGetValue(centerCacheKey, out var centerHeightData))
+				{
+					long generationStarted = Stopwatch.GetTimestamp();
+					centerHeightData = await Task.Run(() => GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude));
+					if (LogGenerationTimings)
+						GD.Print($"Generated heightmap for world region ({worldX}, {worldZ}) in {Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds:0.0} ms.");
+					CacheHeightMap(centerCacheKey, centerHeightData);
+				}
+				else if (LogGenerationTimings)
+					GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
 				if (!IsInsideTree())
 					return;
 				CommitRegion(data, center, centerHeightData);
 				data.UpdateMaps();
+				mapsUpdated = true;
 				PlaceActorsOnTerrain(data);
 			}
 
 			var pending = orderedRegions.Where(location => !data.HasRegion(location) && location != center).ToList();
 			await GenerateLocationsAsync(data, pending);
+			if (removed && pending.Count == 0 && !mapsUpdated)
+				data.UpdateMaps();
 
 			EmitSignal(SignalName.TerrainRegionsChanged);
 			// _Process compares the current player region with the completed request.
@@ -429,25 +480,67 @@ public partial class WorldGenerator : Node
 		}
 	}
 
-	private async Task GenerateLocationsAsync(Terrain3DData data, List<Vector2I> locations, bool overwrite = false)
+	private async Task GenerateLocationsAsync(Terrain3DData data, List<Vector2I> locations, bool overwrite = false, bool editorOnly = false)
 	{
-		for (int start = 0; start < locations.Count; start += WorkerCount)
+		int batchSize = Mathf.Clamp(GenerationWorkers, 1, 16);
+		for (int start = 0; start < locations.Count; start += batchSize)
 		{
-			var batch = locations.Skip(start).Take(WorkerCount).ToArray();
+			if (editorOnly && (!Engine.IsEditorHint() || !IsInsideTree()))
+				return;
+			var batch = locations.Skip(start).Take(batchSize).ToArray();
 			int resolution = (int)terrain.RegionSize;
 			int seed = WorldSeed;
 			float amplitude = NoiseAmplitudeMeters;
 			long originX = WorldOriginRegionX;
 			long originZ = WorldOriginRegionZ;
-			var jobs = batch.Select(location => Task.Run(() =>
-				(location, heights: GenerateHeightMapData(originX + location.X, originZ + location.Y, resolution, seed, amplitude)))).ToArray();
+			long workersStarted = Stopwatch.GetTimestamp();
+			var jobs = batch.Select(location =>
+			{
+				long worldX = originX + location.X;
+				long worldZ = originZ + location.Y;
+				var cacheKey = MakeHeightMapCacheKey(worldX, worldZ, seed, amplitude);
+				if (generatedHeightMaps.TryGetValue(cacheKey, out var cachedHeights))
+				{
+					if (LogGenerationTimings)
+						GD.Print($"Reused cached heightmap for world region ({worldX}, {worldZ}).");
+					return Task.FromResult((location, heights: cachedHeights, cacheKey, generationMs: 0.0));
+				}
+
+				return Task.Run(() =>
+				{
+					long generationStarted = Stopwatch.GetTimestamp();
+					var heights = GenerateHeightMapData(worldX, worldZ, resolution, seed, amplitude);
+					return (location, heights, cacheKey, generationMs: Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds);
+				});
+			}).ToArray();
 			var results = await Task.WhenAll(jobs);
-			if (!IsInsideTree())
+			double workersMs = Stopwatch.GetElapsedTime(workersStarted).TotalMilliseconds;
+			if (!IsInsideTree() || (editorOnly && !Engine.IsEditorHint()))
 				return;
+
+			long commitStarted = Stopwatch.GetTimestamp();
 			foreach (var result in results)
+			{
+				if (LogGenerationTimings && result.generationMs > 0)
+					GD.Print($"Generated heightmap for world region ({result.cacheKey.X}, {result.cacheKey.Z}) in {result.generationMs:0.0} ms.");
+				CacheHeightMap(result.cacheKey, result.heights);
 				CommitRegion(data, result.location, result.heights, overwrite);
+			}
+			double commitMs = Stopwatch.GetElapsedTime(commitStarted).TotalMilliseconds;
+
+			long mapsStarted = Stopwatch.GetTimestamp();
 			data.UpdateMaps();
-			await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+			double mapsMs = Stopwatch.GetElapsedTime(mapsStarted).TotalMilliseconds;
+
+			double yieldMs = 0;
+			if (start + batchSize < locations.Count)
+			{
+				long yieldStarted = Stopwatch.GetTimestamp();
+				await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+				yieldMs = Stopwatch.GetElapsedTime(yieldStarted).TotalMilliseconds;
+			}
+			if (LogGenerationTimings)
+				GD.Print($"Terrain batch {start / batchSize + 1}: {batch.Length} regions, workers {workersMs:0.0} ms, commit {commitMs:0.0} ms, UpdateMaps {mapsMs:0.0} ms, frame yield {yieldMs:0.0} ms");
 		}
 	}
 
@@ -465,6 +558,22 @@ public partial class WorldGenerator : Node
 		return result;
 	}
 
+	private static List<Vector2I> GetCircularLocations(Vector2I center, int radius)
+	{
+		var result = new List<Vector2I>();
+		int radiusSquared = radius * radius;
+		for (int x = -radius; x <= radius; x++)
+			for (int z = -radius; z <= radius; z++)
+				if (x * x + z * z <= radiusSquared)
+				{
+					var location = center + new Vector2I(x, z);
+					if (IsLocalRegion(location))
+						result.Add(location);
+				}
+		return result;
+	}
+
+
 	private void CommitRegion(Terrain3DData data, Vector2I location, byte[] heights, bool overwrite = false)
 	{
 		if (data.HasRegion(location) && !overwrite)
@@ -479,7 +588,25 @@ public partial class WorldGenerator : Node
 		region.SetMap(Terrain3DRegion.MapType.Height, image);
 		region.CalcHeightRange();
 		region.Modified = true;
-		GD.Print($"Generated world region ({WorldOriginRegionX + location.X}, {WorldOriginRegionZ + location.Y}) at local {location}, height range: {region.HeightRange}");
+		GD.Print($"Applied heightmap to world region ({WorldOriginRegionX + location.X}, {WorldOriginRegionZ + location.Y}) at local {location}, height range: {region.HeightRange}");
+	}
+
+	private static HeightMapCacheKey MakeHeightMapCacheKey(long worldX, long worldZ, int seed, float amplitude) =>
+		new(worldX, worldZ, seed, BitConverter.SingleToInt32Bits(amplitude));
+
+	private void CacheHeightMap(HeightMapCacheKey key, byte[] heights)
+	{
+		int limit = Mathf.Clamp(CachedHeightMapLimit, 0, 2048);
+		if (limit == 0 || generatedHeightMaps.ContainsKey(key))
+			return;
+
+		generatedHeightMaps.Add(key, heights);
+		generatedHeightMapOrder.Enqueue((key, heights));
+		while (generatedHeightMaps.Count > limit && generatedHeightMapOrder.TryDequeue(out var oldest))
+		{
+			if (generatedHeightMaps.TryGetValue(oldest.Key, out var current) && ReferenceEquals(current, oldest.Heights))
+				generatedHeightMaps.Remove(oldest.Key);
+		}
 	}
 
 
