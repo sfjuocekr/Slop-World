@@ -6,20 +6,67 @@
 [ext_resource type="PackedScene" uid="uid://di5fovhcyd7re" path="res://demo/components/Enemy.tscn" id="4_rhmaj"]
 [ext_resource type="PackedScene" uid="uid://d2jihfohphuue" path="res://demo/components/UI.tscn" id="5_rxshj"]
 [ext_resource type="Script" uid="uid://brh8x1wnycrl5" path="res://demo/src/RuntimeNavigationBaker.gd" id="6_60blr"]
+[ext_resource type="Script" uid="uid://des50dgjni8ga" path="res://addons/terrain_3d/csharp/Terrain3D.cs" id="7_d8eau"]
+[ext_resource type="Script" uid="uid://cq4wvyd0gl2do" path="res://addons/terrain_3d/csharp/Terrain3DMaterial.cs" id="7_rhmaj"]
+[ext_resource type="Script" uid="uid://myg4xtgeyn1n" path="res://addons/terrain_3d/csharp/Terrain3DAssets.cs" id="8_rxshj"]
 
 [sub_resource type="NavigationMesh" id="NavigationMesh_6cvvw"]
 geometry_parsed_geometry_type = 1
 agent_height = 2.0
 agent_max_slope = 30.0
 
+[sub_resource type="Terrain3DMaterial" id="Terrain3DMaterial_d8eau"]
+_shader_parameters = {
+&"bias_distance": null,
+&"blend_sharpness": null,
+&"depth_blur": null,
+&"distant_normal_scale": null,
+&"flat_terrain_normals": null,
+&"general_uniforms": null,
+&"ground_level": null,
+&"mipmap_bias": null,
+&"mipmaps": null,
+&"private": null,
+&"region_blend": null
+}
+show_checkered = true
+script = ExtResource("7_rhmaj")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wps8k"]
+transparency = 4
+cull_mode = 2
+vertex_color_use_as_albedo = true
+backlight_enabled = true
+backlight = Color(0.5, 0.5, 0.5, 1)
+distance_fade_mode = 1
+distance_fade_min_distance = 128.0
+distance_fade_max_distance = 96.0
+metadata/terrain3d_generated_material = true
+
+[sub_resource type="Terrain3DMeshAsset" id="Terrain3DMeshAsset_rhmaj"]
+generated_type = 1
+height_offset = 0.5
+density = 10.0
+material_override = SubResource("StandardMaterial3D_wps8k")
+last_lod = 0
+last_shadow_lod = 0
+lod0_range = 128.0
+
+[sub_resource type="Terrain3DAssets" id="Terrain3DAssets_rxshj"]
+mesh_list = Array[Terrain3DMeshAsset]([SubResource("Terrain3DMeshAsset_rhmaj")])
+script = ExtResource("8_rxshj")
+
 [node name="Node" type="Node" unique_id=1081496607]
 script = ExtResource("1_608oh")
-NoiseAmplitudeMeters = 10.0
+RegionGridSize = 8
+NoiseAmplitudeMeters = 300.0
 
 [node name="Environment" parent="." unique_id=1113255529 instance=ExtResource("2_d8eau")]
 
 [node name="Player" parent="." unique_id=1329487143 instance=ExtResource("3_wps8k")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 50, 0)
+MOVE_SPEED = 1000.0
+JUMP_SPEED = 4.0
 
 [node name="Enemy" parent="." unique_id=938987754 node_paths=PackedStringArray("target") instance=ExtResource("4_rhmaj")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 50, -10)
@@ -32,3 +79,15 @@ script = ExtResource("6_60blr")
 enabled = false
 template = SubResource("NavigationMesh_6cvvw")
 player = NodePath("../Player")
+
+[node name="Terrain3D" type="Terrain3D" parent="." unique_id=833061056]
+data_directory = "res://terrain_data"
+material = SubResource("Terrain3DMaterial_d8eau")
+assets = SubResource("Terrain3DAssets_rxshj")
+vertex_spacing = 8.0
+displacement_sharpness = 0.5
+free_editor_textures = false
+show_checkered = true
+top_level = true
+script = ExtResource("7_d8eau")
+metadata/_edit_lock_ = true

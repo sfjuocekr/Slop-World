@@ -22,6 +22,8 @@ var _bake_task_id: int = -1
 var _bake_task_timer: float = 0.0
 var _bake_cooldown_timer: float = 0.0
 var _nav_region: NavigationRegion3D
+var _revision: int = 0
+var _pending_rebake: bool = false
 
 
 func _ready():
@@ -105,7 +107,8 @@ func _process(p_delta: float) -> void:
 		# Center on where the player is likely _going to be_:
 		track_pos += player.velocity * bake_cooldown
 	
-	if track_pos.distance_squared_to(_current_center) >= min_rebake_distance * min_rebake_distance:
+	if _pending_rebake or track_pos.distance_squared_to(_current_center) >= min_rebake_distance * min_rebake_distance:
+		_pending_rebake = false
 		_current_center = track_pos
 		_rebake(_current_center)
 
@@ -113,19 +116,25 @@ func _process(p_delta: float) -> void:
 func _rebake(p_center: Vector3) -> void:
 	assert(template != null)
 	# Defer one frame so Terrain3D has applied the just-updated region maps.
-	_bake_task_id = 1
+	_bake_task_id = -2
 	_bake_task_timer = 0.0
 	_bake_cooldown_timer = bake_cooldown
-	_start_bake.call_deferred(p_center)
+	_start_bake.call_deferred(p_center, _revision)
 
 
 func request_rebake() -> void:
-	if not enabled or not template or not player:
-		return
-	_current_center = player.global_position
+	_revision += 1
+	_pending_rebake = true
 	_bake_cooldown_timer = 0.0
-	if _bake_task_id == -1:
-		_rebake(_current_center)
+
+
+func on_world_rebased() -> void:
+	# Any running worker owns an immutable snapshot in the previous coordinates.
+	# Drop its result and queue a replacement after it finishes.
+	request_rebake()
+	_current_center = Vector3(INF, INF, INF)
+	_nav_region.navigation_mesh = null
+	parse_scene()
 
 
 func connect_terrain_updates() -> void:
@@ -135,7 +144,10 @@ func connect_terrain_updates() -> void:
 			terrain.get_parent().connect("terrain_regions_changed", callback)
 
 
-func _start_bake(p_center: Vector3) -> void:
+func _start_bake(p_center: Vector3, revision: int) -> void:
+	if revision != _revision or not enabled:
+		_bake_finished(null, revision)
+		return
 	var nav_mesh: NavigationMesh = template.duplicate()
 	nav_mesh.filter_baking_aabb = AABB(-mesh_size * 0.5, mesh_size)
 	nav_mesh.filter_baking_aabb_offset = p_center
@@ -150,30 +162,39 @@ func _start_bake(p_center: Vector3) -> void:
 			source_geometry.add_faces(faces, Transform3D.IDENTITY)
 	
 	if not source_geometry.has_data():
-		_bake_finished(null)
+		_bake_finished(null, revision)
 		return
 
 	_bake_task_id = WorkerThreadPool.add_task(
-		_task_bake.bind(nav_mesh, source_geometry),
+		_task_bake.bind(nav_mesh, source_geometry, revision),
 		false,
 		"RuntimeNavigationBake"
 	)
 
 
-func _task_bake(nav_mesh: NavigationMesh, source_geometry: NavigationMeshSourceGeometryData3D) -> void:
+func _task_bake(nav_mesh: NavigationMesh, source_geometry: NavigationMeshSourceGeometryData3D, revision: int) -> void:
 	NavigationServer3D.bake_from_source_geometry_data(nav_mesh, source_geometry)
-	_bake_finished.call_deferred(nav_mesh)
+	_bake_finished.call_deferred(nav_mesh, revision)
 
 
-func _bake_finished(p_nav_mesh: NavigationMesh) -> void:
+func _bake_finished(p_nav_mesh: NavigationMesh, revision: int) -> void:
+	if _bake_task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(_bake_task_id)
 	if log_timing:
 		print("Navigation bake took ", _bake_task_timer, "s")
 	
 	_bake_task_timer = 0.0
 	_bake_task_id = -1
 	
-	if p_nav_mesh:
-		_nav_region.navigation_mesh = p_nav_mesh
+	if revision != _revision:
+		_pending_rebake = true
+		return
+	_nav_region.navigation_mesh = p_nav_mesh
 	
 	bake_finished.emit()
 	assert(!NavigationServer3D.region_get_use_edge_connections(_nav_region.get_region_rid()))
+
+
+func _exit_tree() -> void:
+	if _bake_task_id >= 0:
+		WorkerThreadPool.wait_for_task_completion(_bake_task_id)
